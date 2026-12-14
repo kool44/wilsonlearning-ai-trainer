@@ -6,10 +6,17 @@ const chat = $("#chat"), input = $("#input"), avatar = $("#avatar");
 // ---------- status line
 const AV_STATE = { speaking: "speaking", listening: "listening", thinking: "thinking", yourturn: "idle", idle: "idle" };
 const STAGE_LINE = { speaking: "", listening: "I'm listening…", thinking: "Let me think about that…", yourturn: "Your turn", idle: "Ready when you are." };
+const talking = () => !!playQueue || !!(window.speechSynthesis && speechSynthesis.speaking);
+function syncSendButton() {
+  const b = $("#btn-send"), t = talking() && !state.busy;
+  b.textContent = t ? "■ Stop" : "Send"; b.classList.toggle("stop", t); b.title = t ? "Stop the voice and show the rest as text (Esc)" : "";
+  if (t) b.disabled = false;
+}
 function setStatus(kind, text) {
   const el = $("#status"); el.className = "status " + kind;
   $("#status-text").textContent = kind === "yourturn" ? (text ? `Your turn · ${text}` : "Your turn") : text;
   $("#btn-stop").hidden = kind !== "speaking" && !playQueue;
+  syncSendButton();
   if (window.Avatar?.el) Avatar.set(AV_STATE[kind] || "idle");
   if (kind !== "speaking") { $("#stage-line").textContent = STAGE_LINE[kind] ?? text; $("#stage-sub").textContent = kind === "yourturn" ? text : ""; }
 }
@@ -52,6 +59,7 @@ function stopSpeaking(opts) {
     playQueue.forEach(m => addMsg(m, { instant: true, live: true }));
     playQueue = null; playCurrent = null;
   }
+  syncSendButton();
   if (quiet) return;
   if (wasPlaying) afterPlay({ noMic: true });
   else if (state.progress && !state.busy && !listening) afterPlay({ noMic: true });
@@ -109,6 +117,13 @@ function toggleMic() {
 // ---------- rendering
 let lastStepId = null, activeCard = null;
 function stepTitle(id) { if (id === "coach") return "Meeting prep"; const p = state.progress; const i = p ? p.steps.findIndex(s => s.id === id) : -1; return i >= 0 ? `Step ${i + 1} · ${p.steps[i].title}` : ""; }
+// The chat follows new text only while the reader is at the bottom. Scrolling up to re-read turns following off
+// until they come back down (or send something).
+let stick = true;
+const nearBottom = () => chat.scrollHeight - chat.scrollTop - chat.clientHeight < 80;
+function follow(force) { if (force) stick = true; if (stick) chat.scrollTop = chat.scrollHeight; }
+chat.addEventListener("scroll", () => { stick = nearBottom(); $("#btn-latest").hidden = stick; });
+["wheel", "touchmove"].forEach(ev => chat.addEventListener(ev, () => { if (!nearBottom()) stick = false; }, { passive: true }));
 function divider(stepId) {
   if (!stepId || stepId === lastStepId) return; lastStepId = stepId;
   [...chat.children].forEach(c => c.classList.add("old"));
@@ -135,7 +150,7 @@ function addMsg(m, { instant = false, live = false } = {}) {
   const caption = !instant && m.role !== "user" && $("#tts").checked && synth && m.kind !== "activity";
   body.textContent = caption ? "" : m.text;
   el.appendChild(body);
-  el.reveal = (n) => { body.textContent = m.text.slice(0, n); chat.scrollTop = chat.scrollHeight; };
+  el.reveal = (n) => { body.textContent = m.text.slice(0, n); if (!el.querySelector(".draft")) follow(); };
   if (m.kind === "activity" && m.activity) renderActivity(el, m.activity, instant && !live);
   if (m.kind === "plan" && m.plan) renderPlan(el, m.plan);
   if (m.kind === "coach" && m.lang) convLang = m.lang;
@@ -148,7 +163,10 @@ function addMsg(m, { instant = false, live = false } = {}) {
     el.appendChild(r);
   }
   if (m.kind === "feedback" && m.quick && activeCard) markCard(activeCard, m);
-  chat.appendChild(el); chat.scrollTop = chat.scrollHeight;
+  chat.appendChild(el);
+  if (m.role === "user") follow(true);
+  else if (el.querySelector(".draft, .plan") && stick) { chat.scrollTop = Math.max(0, el.offsetTop - 12); stick = nearBottom(); }   // long card: show its start, not its end
+  else follow();
   return el;
 }
 function planAsText(pl) {
@@ -176,6 +194,12 @@ function renderDraft(el, draft, sources) {
   head.append(title, copy);
   const body = document.createElement("pre"); body.className = "draft-body"; body.textContent = draft.text;
   card.append(head, body);
+  if (draft.text.split("\n").length > 14 || draft.text.length > 900) {      // long drafts open folded, so the chat stays a chat
+    card.classList.add("folded");
+    const more = document.createElement("button"); more.className = "more link"; more.textContent = "Show full draft";
+    more.onclick = () => { const f = card.classList.toggle("folded"); more.textContent = f ? "Show full draft" : "Show less"; };
+    card.appendChild(more);
+  }
   if (sources?.length) { const src = document.createElement("div"); src.className = "sources"; src.textContent = "From: " + sources.join(" · "); card.appendChild(src); }
   el.appendChild(card);
 }
@@ -271,7 +295,7 @@ function addScorecard(p) {
   again.onclick = () => cmd("restart"); el.appendChild(again);
   const prep = document.createElement("button"); prep.textContent = "Prepare for a real meeting"; prep.style.marginLeft = "8px";
   prep.onclick = () => cmd("coach_start"); el.appendChild(prep);
-  chat.appendChild(el); chat.scrollTop = chat.scrollHeight;
+  chat.appendChild(el); follow();
 }
 function renderProgress(p) {
   state.progress = p;
@@ -297,6 +321,7 @@ function renderProgress(p) {
   $("#btn-coach").disabled = state.busy; $("#btn-coach").classList.toggle("on", prep);
   $("#btn-coach").textContent = !prep ? "Meeting prep" : !p.lesson_started ? "Start the lesson" : p.lesson_phase === "done" ? "Back to results" : "Back to lesson";
   $("#coach-bar").hidden = !coach;
+  document.body.classList.toggle("prep", prep);      // meeting prep is a conversation: compact header, more room for chat
   $("#btn-plan").disabled = state.busy || !p.coach_turns; $("#btn-rehearse").disabled = state.busy || !p.coach_turns;
   $("#btn-plan").textContent = p.has_plan ? "Update my planner" : "Build my planner";
   $("#coach-sub").textContent = p.coach_turns ? "Ask me anything about this meeting. Build the planner or rehearse when you're ready." : "Bring a real meeting. I'll help you plan it with what you've learned.";
@@ -343,7 +368,7 @@ async function playMessages(msgs) {
 }
 function afterPlay({ noMic = false } = {}) {
   const p = state.progress;
-  chat.scrollTop = chat.scrollHeight;
+  follow();
   if (p?.phase === "done") { if (!chat.querySelector(".scorecard")) addScorecard(p); setStatus("idle", "Module complete"); return; }
   const auto = !noMic && $("#handsfree").checked && !listening;
   if (p?.phase === "asked") {
@@ -371,7 +396,7 @@ function afterPlay({ noMic = false } = {}) {
     if (p?.phase === "roleplay") showQuick([["Repeat last line", () => cmd("repeat_question")], ["Teach me", () => cmd("hint")]]);
     if (!listening) setStatus("yourturn", p?.phase === "roleplay" ? "Speak to the customer" : "");
   }
-  chat.scrollTop = chat.scrollHeight;
+  follow();
 }
 function setBusy(b, label) {
   state.busy = b; const fin = state.progress?.phase === "done";
@@ -438,10 +463,13 @@ Avatar.mount($("#avatar-big"), "Facilitator");
 
 // ---------- wiring
 $("#btn-start").onclick = () => start("lesson");
-$("#btn-send").onclick = send;
+$("#btn-send").onclick = () => { if (talking() && !input.value.trim()) stopSpeaking(); else send(); };
 $("#btn-mic").onclick = toggleMic;
 $("#learner-name").addEventListener("keydown", (e) => { if (e.key === "Enter") start("lesson"); });
 $("#btn-stop").onclick = () => stopSpeaking();
+// Typing while the coach talks means "I want to answer": stop the voice, keep the text.
+input.addEventListener("input", () => { if (talking()) stopSpeaking(); });
+$("#btn-latest").onclick = () => follow(true);
 function ask(title, body, okLabel) {
   // In-page confirm: window.confirm() is blocked in embedded browsers and iframes, which made Restart look dead.
   return new Promise(res => {
