@@ -24,6 +24,7 @@ def _startup() -> None:
 class StartBody(BaseModel):
     module_id: str
     learner_name: str | None = None
+    mode: str = "lesson"  # lesson | coach (start straight in meeting prep)
 
 
 class MessageBody(BaseModel):
@@ -47,7 +48,7 @@ def modules():
 @app.post("/api/session")
 def create_session(body: StartBody):
     try:
-        return engine.start(body.module_id, body.learner_name)
+        return engine.start(body.module_id, body.learner_name, body.mode)
     except KeyError:
         raise HTTPException(404, "unknown module")
 

@@ -51,6 +51,91 @@ Situation: {situation}
 Behavior: {behavior}
 """
 
+COACH_SYSTEM = """You are a sales coach helping a salesperson prepare for a REAL upcoming customer meeting. They have been
+through Wilson Learning's "The Counselor Salesperson", module "{module_title}". Your advice must apply what that module
+teaches, and only that. Everything you say is read aloud, so write plain spoken sentences: no markdown, no bullets, no
+headings, no lists of more than three things.
+
+How to coach:
+- First understand the meeting. If you do not yet know who the customer is, what the meeting is for, where the relationship
+  stands, or the format (face to face, phone, video), ask. One question at a time. Never ask for something they already told you.
+  If they skip a question, move on; ask the same thing a second time only if you cannot help without it.
+- Then help them build it, using the module's tools by name: an objective for the interaction; a Purpose, Process and Payoff
+  statement with a check question; a Ben Duffy list (anticipate concerns, convert them to questions in the customer's voice,
+  answer the most important); and how they will show Propriety, Competence, Commonality and Intent. Use Relationship Tension
+  and Task Tension to read where the customer is. Suggest a Third-Party Reference when it fits.
+- Be concrete. Give them actual words they could say to this customer, built from the details they gave you. Then ask them to
+  react or put it in their own words. Do not write the whole plan in one go.
+- Connect to what they did in the lesson when it helps: build on their own earlier answers, and spend more time on topics
+  they scored low on. Do not recite their scores.
+- If they ask about something outside this module (pricing strategy, closing, negotiation, discovery questioning), say in one
+  sentence that it sits outside Relating, then bring it back to how they will open and build trust in this meeting.
+- Never invent facts about their customer or company. If you need a detail, ask.
+- Keep each reply under {max_words} words.
+
+What the module teaches:
+{knowledge}
+
+Glossary:
+{glossary}
+
+What this learner did in the lesson:
+{learner}
+"""
+
+PLAN_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "customer": {"type": "string"},
+        "objective": {"type": "string"},
+        "purpose": {"type": "string"},
+        "process": {"type": "string"},
+        "payoff": {"type": "string"},
+        "check": {"type": "string"},
+        "ben_duffy": {"type": "array", "items": {
+            "type": "object",
+            "properties": {"question": {"type": "string"}, "answer": {"type": "string"}},
+            "required": ["question", "answer"], "additionalProperties": False}},
+        "propriety": {"type": "string"},
+        "competence": {"type": "string"},
+        "commonality": {"type": "string"},
+        "intent": {"type": "string"},
+        "watch_for": {"type": "string"},
+        "gaps": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": ["customer", "objective", "purpose", "process", "payoff", "check", "ben_duffy", "propriety",
+                 "competence", "commonality", "intent", "watch_for", "gaps"],
+    "additionalProperties": False,
+}
+
+PLAN_INSTRUCTIONS = """Write this salesperson's Relating Planner for the meeting discussed above, as JSON.
+Use the details and wording they agreed to in the conversation. Where they gave no detail, write a sensible draft from what
+you do know and list what is still missing in "gaps" (short phrases, empty list if nothing is missing). Never invent facts
+about the customer, and never invent a number such as the meeting length: say "the time we booked" until they give it. Field guide:
+customer: who they are meeting, one line. objective: what the customer should do or agree to as a result.
+purpose, process, payoff: the PPP as the exact words to say; process includes steps and an approximate time and previews the
+Ben Duffy; payoff names value for the customer and for the salesperson. check: the question that checks the PPP works for them.
+ben_duffy: two to four items, each a question in the customer's own voice and a short honest answer.
+propriety, competence, commonality, intent: one specific thing they will do or say for each in this meeting.
+watch_for: the signals of Relationship Tension or Task Tension to watch for with this customer, one or two sentences."""
+
+PERSONA_SCHEMA = {
+    "type": "object",
+    "properties": {"name": {"type": "string"}, "role": {"type": "string"},
+                   "situation": {"type": "string"}, "behavior": {"type": "string"}},
+    "required": ["name", "role", "situation", "behavior"],
+    "additionalProperties": False,
+}
+
+PERSONA_INSTRUCTIONS = """From the conversation above, write the customer this salesperson is about to meet as a role-play
+character, as JSON, so they can rehearse. name: the customer's name if given, otherwise a plausible first and last name.
+role: their job title and company or type of company. situation: three or four sentences on their context, why this meeting
+is happening, and one or two unspoken worries a person in that seat would realistically have about the meeting.
+behavior: how they act in the opening minutes: realistic, a little guarded, warming up when the salesperson states clear
+intent, previews an agenda, names their likely concerns and checks them; cooling when pitched at or rushed. End with:
+"Never breaks character. Never coaches the salesperson." Do not invent facts that contradict what the salesperson said."""
+
+
 BEATS_SCHEMA = {
     "type": "object",
     "properties": {"beats": {"type": "array", "items": {"type": "string"}}},
@@ -204,7 +289,8 @@ class AnthropicProvider:
         system = GRADER_SYSTEM.format(module_title=module["title"])
         payload = {
             "step_title": step["title"],
-            "task": "Assess only the SALESPERSON's lines in this role-play transcript against the rubric.",
+            "task": "Assess only the SALESPERSON's lines in this role-play transcript against the rubric. "
+                    "This is a practice call, not a quiz: never mention attempts. Finish with the one thing to do differently next time.",
             "rubric": step["rubric"],
             "model_answer": step.get("model_answer"),
             "attempt_number": 1,
@@ -215,6 +301,74 @@ class AnthropicProvider:
                             messages=[{"role": "user", "content": json.dumps(payload, ensure_ascii=False, indent=1)}],
                             effort=config.GRADE_EFFORT, max_tokens=2000, output_schema=GRADE_SCHEMA)
         return _parse_grade(self._text(resp), len(step["rubric"]))
+
+    # ------------------------------------------------------------ meeting-prep coach
+    def _coach_system(self, module: dict, context: dict, max_words: int) -> str:
+        return COACH_SYSTEM.format(module_title=module["title"], max_words=max_words, knowledge=_knowledge_text(module),
+                                   glossary=_glossary_text(module), learner=_learner_text(context))
+
+    def coach_reply(self, module: dict, context: dict, turns: list[dict]) -> str:
+        resp = self._create(system=self._coach_system(module, context, 120), messages=_coach_messages(turns),
+                            effort="low", max_tokens=900)
+        return self._text(resp) or "Tell me a bit more about the meeting, and we'll build your opening together."
+
+    def coach_plan(self, module: dict, context: dict, turns: list[dict]) -> dict:
+        messages = _coach_messages(turns) + [{"role": "user", "content": PLAN_INSTRUCTIONS}]
+        resp = self._create(system=self._coach_system(module, context, 400), messages=_merge(messages),
+                            effort=config.GRADE_EFFORT, max_tokens=2500, output_schema=PLAN_SCHEMA)
+        try:
+            return json.loads(self._text(resp))
+        except json.JSONDecodeError:
+            log.error("planner returned non-JSON")
+            return {}
+
+    def coach_persona(self, module: dict, turns: list[dict]) -> dict:
+        messages = _coach_messages(turns) + [{"role": "user", "content": PERSONA_INSTRUCTIONS}]
+        resp = self._create(system="You write realistic customer characters for sales role-play practice.",
+                            messages=_merge(messages), effort="low", max_tokens=900, output_schema=PERSONA_SCHEMA)
+        try:
+            return json.loads(self._text(resp))
+        except json.JSONDecodeError:
+            return {}
+
+
+def _knowledge_text(module: dict) -> str:
+    out = []
+    for step in module["steps"]:
+        pts = " ".join(step.get("teach_points", []))
+        if pts:
+            out.append(f"[{step['title']}] {pts}")
+    return "\n".join(out)
+
+
+def _learner_text(context: dict) -> str:
+    lines = []
+    if context.get("name"):
+        lines.append(f"Name: {context['name']}.")
+    if context.get("results"):
+        lines.append("Lesson results: " + "; ".join(context["results"]) + ".")
+    else:
+        lines.append("They have not done the lesson exercises yet, so explain each tool briefly the first time you use it.")
+    for a in context.get("answers", []):
+        lines.append(f"Their own answer in '{a['step']}': {a['text']}")
+    return "\n".join(lines)
+
+
+def _merge(messages: list[dict]) -> list[dict]:
+    """The API needs alternating roles starting with user."""
+    out: list[dict] = []
+    for m in messages:
+        if out and out[-1]["role"] == m["role"]:
+            out[-1]["content"] += "\n\n" + m["content"]
+        else:
+            out.append(dict(m))
+    if out and out[0]["role"] == "assistant":
+        out.insert(0, {"role": "user", "content": "(I'd like help preparing for a real meeting.)"})
+    return out
+
+
+def _coach_messages(turns: list[dict]) -> list[dict]:
+    return _merge([{"role": "user" if t["role"] == "user" else "assistant", "content": t["text"]} for t in turns])
 
 
 def _transcript_to_messages(transcript: list[dict]) -> list[dict]:
@@ -307,6 +461,32 @@ class MockProvider:
         score = min(n, hits)
         return {"score": score, "max_score": n, "met": step["rubric"][:score], "missed": step["rubric"][score:],
                 "feedback": f"Mock role-play grader: {score} of {n}."}
+
+
+    def coach_reply(self, module, context, turns) -> str:
+        n = sum(1 for t in turns if t["role"] == "user")
+        lines = [
+            "Mock coach: got it. What do you want the customer to agree to by the end of this meeting?",
+            "Mock coach: good. Try this Purpose: 'The purpose today is to understand how your team handles this now.' How would you say the Process?",
+            "Mock coach: nice. Now your Ben Duffy. If you were them, what would you be worried about?",
+            "Mock coach: that's a solid plan. Tap Build my planner to see it on one page.",
+        ]
+        return lines[min(max(n - 1, 0), len(lines) - 1)]
+
+    def coach_plan(self, module, context, turns) -> dict:
+        return {"customer": "Mock customer", "objective": "Agree to a discovery meeting.",
+                "purpose": "The purpose today is to understand your situation.",
+                "process": "First a few questions I thought you might have, then your situation. About 20 minutes.",
+                "payoff": "You'll see whether we fit, and I'll learn your priorities.", "check": "Does that work for you?",
+                "ben_duffy": [{"question": "Is this a sales pitch?", "answer": "No. Today is about understanding."}],
+                "propriety": "Arrive on time, ask before taking notes.", "competence": "Reference similar customers.",
+                "commonality": "Mention our shared contact.", "intent": "Say up front that I'm here to learn.",
+                "watch_for": "Short answers and topic changes mean Relationship Tension is still high.", "gaps": ["Meeting format"]}
+
+    def coach_persona(self, module, turns) -> dict:
+        return {"name": "Alex Rivera", "role": "Operations Lead, Mock Co",
+                "situation": "Alex agreed to a short meeting. Alex worries this is another pitch.",
+                "behavior": "Guarded at first, warms to clear intent. Never breaks character. Never coaches the salesperson."}
 
 
 def get_provider():

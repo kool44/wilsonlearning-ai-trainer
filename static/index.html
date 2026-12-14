@@ -33,6 +33,7 @@
         <button id="btn-stop" class="danger" hidden title="Stop talking and show the rest as text (Esc)">■ Stop</button>
         <span id="score-pill" class="pill" title="Your score so far" hidden>0 / 0</span>
         <button id="btn-voice" class="icon" title="Turn the voice on or off" aria-pressed="true">🔊</button>
+        <button id="btn-coach" title="Get help preparing for a real customer meeting" disabled>Meeting prep</button>
         <button id="btn-repeat" title="Hear this lesson and its question again" disabled>Replay lesson</button>
         <button id="btn-skip" title="Skip this step (scores zero)" disabled>Skip step</button>
         <button id="btn-restart" title="Start the module again with fresh questions" disabled>Restart</button>
@@ -51,7 +52,23 @@
       </ol>
       <p class="tip">Speak or type. Stuck? Say or tap <b>Hint</b>. You can also say “repeat” or “skip”.</p>
       <label>Your first name <input id="learner-name" placeholder="optional" autocomplete="given-name"></label>
-      <button id="btn-start" class="primary">Start</button>
+      <button id="btn-start" class="primary">Start the lesson</button>
+      <div class="or">or, if you have a real meeting coming up</div>
+      <button id="btn-start-coach">Prepare for a real meeting</button>
+      <p class="tip">Meeting prep: describe your meeting and your coach helps you plan the opening with what this module teaches, writes it up as a one-page planner, and can play your customer so you rehearse. Available any time from the top bar.</p>
+    </section>
+
+    <section id="coach-bar" class="persona-card coach-card" hidden>
+      <div class="persona-avatar">✎</div>
+      <div class="persona-body">
+        <div class="persona-name">Meeting prep coach</div>
+        <div class="persona-role" id="coach-sub">Bring a real meeting. I'll help you plan it with what you've learned.</div>
+      </div>
+      <div class="persona-side row">
+        <button id="btn-plan" title="Put your plan for this meeting on one page">Build my planner</button>
+        <button id="btn-rehearse" title="I play your customer so you can rehearse the opening">Rehearse it</button>
+        <button id="btn-newmeeting" class="link" title="Clear this prep and start on a different meeting">New meeting</button>
+      </div>
     </section>
 
     <section id="persona" class="persona-card" hidden>

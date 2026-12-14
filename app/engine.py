@@ -15,8 +15,9 @@ import uuid
 from . import content, db
 from .llm import get_provider
 
-STATE_VERSION = 2
+STATE_VERSION = 3
 LETTERS = "ABCDEFGH"
+REHEARSAL_TURNS = 8
 _provider = None
 
 
@@ -41,6 +42,9 @@ def _new_state(module_id: str, learner_name: str | None) -> dict:
         "scores": {},              # step_id -> {score, max_score, passed}
         "streak": 0,
         "history": [],
+        "mode": "lesson",          # lesson | coach | rehearsal
+        "lesson_started": False,
+        "coach": {"turns": [], "plan": None, "rehearsal": None},
     }
 
 
@@ -59,21 +63,32 @@ def _step(module: dict, state: dict) -> dict | None:
 def _progress(module: dict, state: dict) -> dict:
     step = _step(module, state)
     act = state.get("act") or {}
+    mode = state.get("mode", "lesson")
+    reh = state["coach"].get("rehearsal") if mode == "rehearsal" else None
+    if mode != "lesson":
+        transcript, persona, phase = (reh["transcript"], reh["persona"], "rehearsal") if reh else ([], None, "coach")
+    else:
+        transcript, persona, phase = state["transcript"], (state.get("persona") if state["phase"] == "roleplay" else None), state["phase"]
     return {
+        "mode": mode,
+        "lesson_phase": state["phase"],
+        "lesson_started": state.get("lesson_started", False),
+        "coach_turns": sum(1 for t in state["coach"]["turns"] if t["role"] == "user"),
+        "has_plan": bool(state["coach"].get("plan")),
         "module_id": state["module_id"],
         "step_index": state["step_idx"],
         "step_total": len(module["steps"]),
         "step_id": step["id"] if step else None,
         "step_title": step["title"] if step else "Complete",
         "step_type": step["type"] if step else None,
-        "phase": state["phase"],
-        "activity_type": act.get("type"),
+        "phase": phase,
+        "activity_type": act.get("type") if mode == "lesson" else None,
         "attempt": state["attempt"],
         "scores": state["scores"],
         "streak": state.get("streak", 0),
-        "persona": state.get("persona") if state["phase"] == "roleplay" else None,
-        "turns_used": sum(1 for t in state["transcript"] if t["role"] == "salesperson"),
-        "max_turns": step.get("max_turns") if step else None,
+        "persona": persona,
+        "turns_used": sum(1 for t in transcript if t["role"] == "salesperson"),
+        "max_turns": REHEARSAL_TURNS if reh else (step.get("max_turns") if step else None),
         "steps": [{"id": s["id"], "title": s["title"], "type": s["type"]} for s in module["steps"]],
     }
 
@@ -237,12 +252,16 @@ def _advance(module: dict, state: dict) -> list[dict]:
     return _enter_step(module, state)
 
 
-def start(module_id: str, learner_name: str | None = None) -> dict:
+def start(module_id: str, learner_name: str | None = None, mode: str = "lesson") -> dict:
     module = content.get(module_id)
     session_id = uuid.uuid4().hex[:12]
     name = _clean_name(learner_name)
     state = _new_state(module_id, name)
-    msgs = _enter_step(module, state)
+    if mode == "coach":
+        msgs = _coach_start(module, state)
+    else:
+        state["lesson_started"] = True
+        msgs = _enter_step(module, state)
     db.save(session_id, module_id, state)
     return {"session_id": session_id, "messages": msgs, "progress": _progress(module, state)}
 
@@ -295,7 +314,13 @@ def message(session_id: str, text: str) -> dict | None:
     text = (text or "").strip()[:4000]
     out: list[dict] = []
     if not text:
-        out.append(_bot(state, "I didn't catch anything there. Try again.", "info", step))
+        out.append(_bot(state, "I didn't catch anything there. Try again.", "info",
+                        step if state.get("mode", "lesson") == "lesson" else None))
+        db.save(session_id, state["module_id"], state)
+        return {"session_id": session_id, "messages": out, "progress": _progress(module, state)}
+    if state.get("mode", "lesson") != "lesson":
+        state["history"].append({"role": "user", "text": text, "step_id": None, "coach": True})
+        out += _coach_message(module, state, text)
         db.save(session_id, state["module_id"], state)
         return {"session_id": session_id, "messages": out, "progress": _progress(module, state)}
     state["history"].append({"role": "user", "text": text, "step_id": step["id"] if step else None})
@@ -476,6 +501,7 @@ def _do_command(module: dict, state: dict, step: dict | None, cmd: str) -> list[
         out += _roleplay_turn(module, state, step, "end call")
     elif cmd == "restart":
         state.update(_new_state(state["module_id"], state.get("learner_name")))
+        state["lesson_started"] = True
         out += _enter_step(module, state)
     elif step is None:
         out.append(_bot(state, "The module is complete. Tap Restart to run it again.", "info", None))
@@ -489,6 +515,150 @@ def command(session_id: str, cmd: str) -> dict | None:
     if not state:
         return None
     module = content.get(state["module_id"])
-    out = _do_command(module, state, _step(module, state), cmd)
+    if cmd in COACH_COMMANDS:
+        out = _coach_command(module, state, cmd)
+    elif state.get("mode", "lesson") != "lesson" and cmd != "restart":
+        out = [_bot(state, "That belongs to the lesson. Tap Back to lesson first.", "info", None)]
+    else:
+        out = _do_command(module, state, _step(module, state), cmd)
     db.save(session_id, state["module_id"], state)
     return {"session_id": session_id, "messages": out, "progress": _progress(module, state)}
+
+
+# ------------------------------------------------------------------ meeting-prep coach
+# A learner brings a real upcoming meeting. The coach applies the module to it, can put the result on one page
+# (the Relating Planner), and can play that customer so the learner rehearses. It sits beside the lesson: entering
+# and leaving it never changes lesson progress.
+COACH_COMMANDS = ("coach_start", "coach_end", "coach_plan", "coach_rehearse", "coach_end_call", "coach_hint", "coach_new")
+
+
+def _coach_context(module: dict, state: dict) -> dict:
+    """What the coach knows about this learner: lesson results and their own longer answers."""
+    titles = {s["id"]: s["title"] for s in module["steps"]}
+    results = [f"{titles[sid]}: {v['score']} of {v['max_score']}" for sid, v in state["scores"].items() if sid in titles]
+    answers = [{"step": titles[m["step_id"]], "text": m["text"][:600]}
+               for m in state["history"]
+               if m.get("role") == "user" and m.get("step_id") in titles and len(m["text"].split()) >= 12]
+    return {"name": state.get("learner_name"), "results": results, "answers": answers[-6:]}
+
+
+def _coach_say(state: dict, text: str, kind: str = "coach", extra: dict | None = None) -> dict:
+    if kind == "coach":
+        state["coach"]["turns"].append({"role": "coach", "text": text})
+    return _bot(state, text, kind, None, extra)
+
+
+def _coach_start(module: dict, state: dict) -> list[dict]:
+    state["mode"] = "coach"
+    name = state.get("learner_name")
+    if state["coach"]["turns"]:
+        return [_coach_say(state, "Welcome back. Let's pick up your meeting prep where we left it. What would you like to work on?")]
+    hi = f"Let's get you ready for a real meeting, {name}." if name else "Let's get you ready for a real meeting."
+    return [_coach_say(state, f"{hi} Tell me who you're meeting, what the meeting is for, and where things stand "
+                              "with them. A couple of sentences is plenty.")]
+
+
+def _coach_message(module: dict, state: dict, text: str) -> list[dict]:
+    if state["mode"] == "rehearsal":
+        return _rehearsal_turn(module, state, text)
+    intent = _intent(text)
+    if intent == "restart":
+        return [_bot(state, "To start the lesson over, tap Restart at the top. To prepare a different meeting, tap New meeting.", "info", None)]
+    state["coach"]["turns"].append({"role": "user", "text": text})
+    reply = provider().coach_reply(module, _coach_context(module, state), state["coach"]["turns"])
+    return [_coach_say(state, reply)]
+
+
+def _coach_command(module: dict, state: dict, cmd: str) -> list[dict]:
+    coach = state["coach"]
+    said = sum(1 for t in coach["turns"] if t["role"] == "user")
+    if cmd == "coach_start":
+        if state["mode"] != "lesson":
+            return [_bot(state, "You're already in meeting prep.", "info", None)]
+        return _coach_start(module, state)
+    if state["mode"] == "lesson":
+        return [_bot(state, "Open Meeting prep first.", "info", _step(module, state))]
+    if cmd == "coach_end":
+        coach["rehearsal"] = None
+        state["mode"] = "lesson"
+        if not state.get("lesson_started"):
+            state["lesson_started"] = True
+            return _enter_step(module, state)
+        step = _step(module, state)
+        if step is None:
+            return [_bot(state, "Back to your results. Your meeting prep is saved; open Meeting prep to continue it.", "info", None)]
+        return [_bot(state, "Back to the lesson. Here's where you were.", "info", step)] + _do_command(module, state, step, "repeat_question")
+    if cmd == "coach_new":
+        state["coach"] = {"turns": [], "plan": None, "rehearsal": None}
+        state["mode"] = "lesson"
+        return _coach_start(module, state)
+    if cmd == "coach_end_call":
+        if state["mode"] != "rehearsal":
+            return [_bot(state, "There's no rehearsal running.", "info", None)]
+        return _rehearsal_turn(module, state, "end call")
+    if cmd == "coach_hint":
+        if state["mode"] != "rehearsal":
+            return [_bot(state, "Just ask me. That's what I'm here for.", "info", None)]
+        rp = {**_roleplay_step(module), "persona": coach["rehearsal"]["persona"]}
+        return [_bot(state, provider().hint(module, rp, coach["rehearsal"]["transcript"]), "hint", None)]
+    if state["mode"] == "rehearsal":
+        return [_bot(state, "Finish the rehearsal first: tap End call.", "info", None)]
+    if said == 0:
+        return [_bot(state, "Tell me about the meeting first: who you're meeting and what it's for. Then I can do that.", "info", None)]
+    if cmd == "coach_plan":
+        plan = provider().coach_plan(module, _coach_context(module, state), coach["turns"])
+        if not plan:
+            return [_bot(state, "I couldn't put the planner together just then. Try again.", "info", None)]
+        coach["plan"] = plan
+        gaps = [g for g in plan.get("gaps", []) if g]
+        tail = (" I had to guess in a few places. Tell me about " + ", ".join(gaps[:3]) + " and I'll tighten it."
+                if gaps else " Read it through, and tell me what you'd change.")
+        coach["turns"].append({"role": "coach", "text": "I wrote up the Relating Planner for this meeting: " + _plan_text(plan)})
+        return [_bot(state, "Here's your Relating Planner for this meeting." + tail, "plan", None, {"plan": plan})]
+    if cmd == "coach_rehearse":
+        persona = provider().coach_persona(module, coach["turns"])
+        if not persona.get("name"):
+            return [_bot(state, "I couldn't set up the rehearsal just then. Try again.", "info", None)]
+        coach["rehearsal"] = {"persona": persona, "transcript": []}
+        state["mode"] = "rehearsal"
+        return [_bot(state, f"Let's rehearse it. I'll play {persona['name']}, {persona['role']}. Open the meeting exactly as "
+                            "you plan to. Say 'end call' when you're done, and I'll tell you how it went.", "teach", None,
+                     {"persona_intro": True})]
+    return [_bot(state, "That isn't available at this point.", "info", None)]
+
+
+def _plan_text(plan: dict) -> str:
+    bd = " ".join(f"Q: {b['question']} A: {b['answer']}" for b in plan.get("ben_duffy", []))
+    return (f"Objective: {plan.get('objective')} Purpose: {plan.get('purpose')} Process: {plan.get('process')} "
+            f"Payoff: {plan.get('payoff')} Check: {plan.get('check')} Ben Duffy: {bd}")
+
+
+def _roleplay_step(module: dict) -> dict:
+    return next(s for s in module["steps"] if s["type"] == "roleplay")
+
+
+def _rehearsal_turn(module: dict, state: dict, text: str) -> list[dict]:
+    coach = state["coach"]
+    reh = coach["rehearsal"]
+    rp = {**_roleplay_step(module), "persona": reh["persona"]}
+    intent = _intent(text)
+    if intent == "dontknow":
+        return [_bot(state, provider().hint(module, rp, reh["transcript"]), "hint", None)]
+    wants_end = any(w in text.lower() for w in ("end call", "end the call", "stop the call", "finish call"))
+    if not wants_end:
+        reh["transcript"].append({"role": "salesperson", "text": text})
+    turns = sum(1 for t in reh["transcript"] if t["role"] == "salesperson")
+    if wants_end or turns >= REHEARSAL_TURNS:
+        coach["rehearsal"] = None
+        state["mode"] = "coach"
+        if not turns:
+            return [_coach_say(state, "No problem, we'll skip the rehearsal. What would you like to work on?")]
+        g = provider().grade_roleplay(module, rp, reh["transcript"])
+        passed = g["score"] >= rp.get("pass_score", 1)
+        coach["turns"].append({"role": "coach", "text": f"Rehearsal feedback I gave ({g['score']} of {g['max_score']}): {g['feedback']}"})
+        return [_bot(state, g["feedback"], "feedback", None,
+                     {"score": g["score"], "max_score": g["max_score"], "met": g["met"], "missed": g["missed"], "passed": passed}),
+                _coach_say(state, "Want to fix one of those and run it again, or adjust your plan first?")]
+    reply = provider().roleplay_reply(module, rp, reh["transcript"])
+    reh["transcript"].append({"role": "customer", "text": reply})
+    return [_bot(state, reply, "customer", None, {"speaker": reh["persona"]["name"]})]

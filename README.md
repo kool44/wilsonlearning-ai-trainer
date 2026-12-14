@@ -52,6 +52,21 @@ output (`score`, `met`, `missed`, `feedback`) so the UI can show rubric ticks.
 Step types: `teach` (concept + check question), `apply` (learner builds their own PPP / Ben Duffy),
 `roleplay` (multi-turn simulation, graded at the end), `reflect` (closing, always advances).
 
+## Meeting prep (apply it to a real meeting)
+
+Beside the lesson there is a coach for real work. Open it from the start screen ("Prepare for a real meeting"),
+from the **Meeting prep** button in the top bar at any point, or from the final scorecard.
+
+- **Coach chat.** The learner describes an upcoming meeting. The coach asks what it needs, then helps build the
+  objective, PPP, Ben Duffy list and Credibility plan, with actual wording for that customer. It is grounded only in
+  this module's content, and it knows the learner's lesson results and their own written answers.
+- **Relating Planner.** One tap puts the plan on a single page (objective, PPP + check, Ben Duffy, Credibility,
+  signals to watch, open gaps) with a Copy button.
+- **Rehearse it.** The coach turns the described customer into a role-play persona, plays them, and scores the
+  rehearsal against the module's Relating rubric. Rehearsals never change the lesson score.
+
+Leaving meeting prep returns to the exact lesson question the learner was on.
+
 ## Learner controls (UX)
 
 - Lessons are delivered as short spoken "beats" (20 to 45 words each), one at a time. The learner says
@@ -100,6 +115,7 @@ Step types: `teach` (concept + check question), `apply` (learner builds their ow
 
 ```bash
 LLM_PROVIDER=mock .venv/bin/python -m tests.smoke_session
+LLM_PROVIDER=mock .venv/bin/python -m tests.smoke_coach
 ```
 
 ## Known limits (POC)

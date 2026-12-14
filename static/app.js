@@ -93,14 +93,14 @@ function toggleMic() {
 
 // ---------- rendering
 let lastStepId = null, activeCard = null;
-function stepTitle(id) { const p = state.progress; const i = p ? p.steps.findIndex(s => s.id === id) : -1; return i >= 0 ? `Step ${i + 1} · ${p.steps[i].title}` : ""; }
+function stepTitle(id) { if (id === "coach") return "Meeting prep"; const p = state.progress; const i = p ? p.steps.findIndex(s => s.id === id) : -1; return i >= 0 ? `Step ${i + 1} · ${p.steps[i].title}` : ""; }
 function divider(stepId) {
   if (!stepId || stepId === lastStepId) return; lastStepId = stepId;
   [...chat.children].forEach(c => c.classList.add("old"));
   const d = document.createElement("div"); d.className = "divider"; d.textContent = stepTitle(stepId); chat.appendChild(d);
 }
 function addMsg(m, { instant = false, live = false } = {}) {
-  if (m.role !== "user") divider(m.step_id);
+  if (m.role !== "user") divider(m.step_id || (m.kind === "coach" || m.kind === "plan" ? "coach" : null));
   const el = document.createElement("div");
   const cls = ["msg", m.role === "user" ? "user" : "bot"];
   if (m.kind) cls.push(m.kind); if (m.passed) cls.push("pass"); if (m.quick) cls.push("quick-fb");
@@ -109,7 +109,9 @@ function addMsg(m, { instant = false, live = false } = {}) {
   if (m.kind === "customer") tag = m.speaker || "Customer";
   else if (m.kind === "feedback") tag = m.quick ? (m.passed ? "Correct" : "Not quite") : `Feedback · ${m.score}/${m.max_score}`;
   else if (m.kind === "activity") tag = m.label || "Your turn";
-  else if (m.kind === "hint") tag = state.progress?.phase === "roleplay" ? "Coach · role-play paused" : "Hint";
+  else if (m.kind === "coach") tag = "Coach";
+  else if (m.kind === "plan") tag = "Your Relating Planner";
+  else if (m.kind === "hint") tag = ["roleplay", "rehearsal"].includes(state.progress?.phase) ? "Coach · role-play paused" : "Hint";
   else if (m.kind === "retry") tag = "Try again";
   else if (m.kind === "complete") tag = "Module complete";
   else if (m.kind === "answer") tag = "Good question";
@@ -120,6 +122,7 @@ function addMsg(m, { instant = false, live = false } = {}) {
   el.appendChild(body);
   el.reveal = (n) => { body.textContent = m.text.slice(0, n); chat.scrollTop = chat.scrollHeight; };
   if (m.kind === "activity" && m.activity) renderActivity(el, m.activity, instant && !live);
+  if (m.kind === "plan" && m.plan) renderPlan(el, m.plan);
   if (m.kind === "feedback" && !m.quick && (m.met?.length || m.missed?.length)) {
     const r = document.createElement("div"); r.className = "rubric";
     (m.met || []).forEach(x => { const d = document.createElement("div"); d.textContent = x; r.appendChild(d); });
@@ -129,6 +132,35 @@ function addMsg(m, { instant = false, live = false } = {}) {
   if (m.kind === "feedback" && m.quick && activeCard) markCard(activeCard, m);
   chat.appendChild(el); chat.scrollTop = chat.scrollHeight;
   return el;
+}
+function planAsText(pl) {
+  const bd = (pl.ben_duffy || []).map((b, i) => `  ${i + 1}. They may ask: ${b.question}\n     My answer: ${b.answer}`).join("\n");
+  return [`RELATING PLANNER`, `Customer: ${pl.customer}`, `Objective: ${pl.objective}`, ``, `PURPOSE: ${pl.purpose}`, `PROCESS: ${pl.process}`,
+    `PAYOFF: ${pl.payoff}`, `CHECK: ${pl.check}`, ``, `BEN DUFFY`, bd, ``, `CREDIBILITY`, `  Propriety: ${pl.propriety}`, `  Competence: ${pl.competence}`,
+    `  Commonality: ${pl.commonality}`, `  Intent: ${pl.intent}`, ``, `WATCH FOR: ${pl.watch_for}`,
+    ...(pl.gaps?.length ? [``, `STILL TO DECIDE: ${pl.gaps.join("; ")}`] : [])].join("\n");
+}
+function renderPlan(el, pl) {
+  const card = document.createElement("div"); card.className = "plan";
+  const row = (label, text, cls) => { if (!text) return; const d = document.createElement("div"); d.className = "plan-row " + (cls || ""); const l = document.createElement("span"); l.className = "plan-label"; l.textContent = label; const t = document.createElement("span"); t.textContent = text; d.append(l, t); card.appendChild(d); };
+  const head = (t) => { const h = document.createElement("h4"); h.textContent = t; card.appendChild(h); };
+  row("Customer", pl.customer); row("Objective", pl.objective);
+  head("Open with your PPP");
+  row("Purpose", pl.purpose, "say"); row("Process", pl.process, "say"); row("Payoff", pl.payoff, "say"); row("Check", pl.check, "say");
+  if (pl.ben_duffy?.length) { head("Your Ben Duffy"); pl.ben_duffy.forEach(b => { row("They may ask", b.question, "say"); row("My answer", b.answer); }); }
+  head("Show Credibility");
+  row("Propriety", pl.propriety); row("Competence", pl.competence); row("Commonality", pl.commonality); row("Intent", pl.intent);
+  head("Watch for"); row("Signals", pl.watch_for);
+  if (pl.gaps?.length) { head("Still to decide"); row("Gaps", pl.gaps.join("; "), "gap"); }
+  const copy = document.createElement("button"); copy.textContent = "Copy planner";
+  copy.onclick = async () => {
+    const text = planAsText(pl);
+    try { await navigator.clipboard.writeText(text); copy.textContent = "Copied"; }
+    catch (_) { const ta = document.createElement("textarea"); ta.value = text; ta.readOnly = true; ta.className = "plan-copy"; card.appendChild(ta); ta.select(); copy.textContent = "Select and copy below"; }
+    setTimeout(() => { if (copy.textContent === "Copied") copy.textContent = "Copy planner"; }, 2000);
+  };
+  card.appendChild(copy);
+  el.appendChild(card);
 }
 function retireCards() {
   chat.querySelectorAll(".options:not(.retired)").forEach(box => {
@@ -198,6 +230,8 @@ function addScorecard(p) {
   el.innerHTML = `<h3>Scorecard · ${tot} / ${mx}</h3><table>${rows}</table>`;
   const again = document.createElement("button"); again.className = "primary"; again.textContent = "Run it again with new questions";
   again.onclick = () => cmd("restart"); el.appendChild(again);
+  const prep = document.createElement("button"); prep.textContent = "Prepare for a real meeting"; prep.style.marginLeft = "8px";
+  prep.onclick = () => cmd("coach_start"); el.appendChild(prep);
   chat.appendChild(el); chat.scrollTop = chat.scrollHeight;
 }
 function renderProgress(p) {
@@ -216,13 +250,21 @@ function renderProgress(p) {
   $("#score-total").textContent = `${tot} / ${mx}`;
   $("#score-pill").textContent = `${tot} / ${mx}`; $("#score-pill").hidden = false;
   const done = p.phase === "done";
-  $("#btn-repeat").disabled = done; $("#btn-skip").disabled = done; $("#btn-restart").disabled = false;
+  const coach = p.phase === "coach", reh = p.phase === "rehearsal", prep = coach || reh;
+  $("#btn-repeat").disabled = done || prep; $("#btn-skip").disabled = done || prep; $("#btn-restart").disabled = false;
+  $("#btn-repeat").hidden = prep; $("#btn-skip").hidden = prep;
   $("#btn-repeat").textContent = p.phase === "roleplay" ? "Repeat last line" : "Replay lesson";
   $("#btn-skip").textContent = p.phase === "roleplay" ? "Skip call" : "Skip step";
-  $("#step-now").textContent = p.step_id ? `Step ${p.step_index + 1} of ${p.step_total}: ${p.step_title}` : "Module complete";
+  $("#btn-coach").disabled = state.busy; $("#btn-coach").classList.toggle("on", prep);
+  $("#btn-coach").textContent = !prep ? "Meeting prep" : !p.lesson_started ? "Start the lesson" : p.lesson_phase === "done" ? "Back to results" : "Back to lesson";
+  $("#coach-bar").hidden = !coach;
+  $("#btn-plan").disabled = state.busy || !p.coach_turns; $("#btn-rehearse").disabled = state.busy || !p.coach_turns;
+  $("#btn-plan").textContent = p.has_plan ? "Update my planner" : "Build my planner";
+  $("#coach-sub").textContent = p.coach_turns ? "Ask me anything about this meeting. Build the planner or rehearse when you're ready." : "Bring a real meeting. I'll help you plan it with what you've learned.";
+  $("#step-now").textContent = coach ? "Meeting prep" : reh ? `Rehearsal: ${p.persona?.name || "your customer"}` : p.step_id ? `Step ${p.step_index + 1} of ${p.step_total}: ${p.step_title}` : "Module complete";
   $("#bar-fill").style.width = `${Math.round(100 * p.step_index / p.step_total)}%`;
   const st = $("#streak"); st.hidden = (p.streak || 0) < 2; st.textContent = `🔥 ${p.streak} in a row`;
-  const rp = p.phase === "roleplay";
+  const rp = p.phase === "roleplay" || reh;
   $("#persona").hidden = !rp;
   if (rp && p.persona) {
     $("#persona-initial").textContent = p.persona.name[0];
@@ -231,7 +273,7 @@ function renderProgress(p) {
     $("#turns").textContent = `Turn ${p.turns_used} / ${p.max_turns}`;
   }
   const tapOnly = p.phase === "asked" && (p.activity_type === "choice" || p.activity_type === "order");
-  input.placeholder = p.phase === "done" ? "Module complete" : rp ? "Speak to the customer…" : tapOnly ? "Tap an option, or ask a question…" : "Type or speak your answer…";
+  input.placeholder = coach ? (p.coach_turns ? "Ask your coach about this meeting…" : "Who are you meeting, and what is it for?") : p.phase === "done" ? "Module complete" : rp ? "Speak to the customer…" : tapOnly ? "Tap an option, or ask a question…" : "Type or speak your answer…";
   input.disabled = p.phase === "done"; $("#btn-mic").disabled = p.phase === "done" || state.busy; $("#btn-send").disabled = p.phase === "done" || state.busy;
 }
 const pause = (ms) => new Promise(r => setTimeout(r, ms));
@@ -245,7 +287,7 @@ async function playMessages(msgs) {
     const customer = m.kind === "customer";
     Avatar.persona(customer ? "customer" : "coach", customer ? (m.speaker || "Customer") : "Facilitator");
     $("#stage-line").textContent = customer ? `${m.speaker || "Customer"} is speaking` :
-      m.kind === "feedback" ? (m.passed ? "Nice one!" : "Here's my feedback") : m.kind === "hint" ? "Quick coaching tip" : m.kind === "info" ? "One sec" : m.kind === "retry" ? "Try again" :
+      m.kind === "feedback" ? (m.passed ? "Nice one!" : "Here's my feedback") : m.kind === "coach" ? "Your coach" : m.kind === "plan" ? "Your planner is ready" : m.kind === "hint" ? "Quick coaching tip" : m.kind === "info" ? "One sec" : m.kind === "retry" ? "Try again" :
       m.kind === "activity" ? (m.label || "Your turn") : m.kind === "answer" ? "Good question" : stepTitle(m.step_id) || "Teaching";
     $("#stage-sub").textContent = m.kind === "teach" && m.beats > 1 ? `${m.beat} of ${m.beats}` : "";
     if (m.kind === "feedback") Avatar.set(m.passed ? "happy" : "idle");
@@ -270,6 +312,17 @@ function afterPlay({ noMic = false } = {}) {
     showQuick([["Repeat question", () => cmd("repeat_question")], [tap ? "I don't know" : "Hint", () => cmd("hint")], ["Skip", () => cmd("skip")]]);
     if (auto) toggleMic();
     if (!listening) setStatus("yourturn", tap ? "Tap your answer, or say the letter" : "Type or speak your answer");
+  } else if (p?.phase === "coach") {
+    const ask = (t) => () => sendText(t);
+    showQuick(p.coach_turns ? [["Help me write my PPP", ask("Help me write the Purpose, Process and Payoff for this meeting.")],
+      ["What might they be worried about?", ask("What concerns might this customer have about the meeting? Help me build my Ben Duffy.")],
+      ["How do I show credibility?", ask("How should I show Propriety, Competence, Commonality and Intent in this meeting?")]] : []);
+    if (auto) toggleMic();
+    if (!listening) setStatus("yourturn", p.coach_turns ? "Ask your coach, or build your planner" : "Tell me about your meeting");
+  } else if (p?.phase === "rehearsal") {
+    showQuick([["Teach me", () => cmd("coach_hint")]]);
+    if (auto) toggleMic();
+    if (!listening) setStatus("yourturn", "Speak to the customer");
   } else {
     if (auto && p?.phase === "roleplay") toggleMic();
     if (p?.phase === "roleplay") showQuick([["Repeat last line", () => cmd("repeat_question")], ["Teach me", () => cmd("hint")]]);
@@ -281,6 +334,8 @@ function setBusy(b, label) {
   state.busy = b; const fin = state.progress?.phase === "done";
   $("#btn-send").disabled = b || fin; $("#btn-mic").disabled = b || fin; $("#btn-hint").disabled = b; $("#btn-endcall").disabled = b;
   ["#btn-repeat", "#btn-skip", "#btn-restart"].forEach(id => { $(id).disabled = b || !state.sessionId || (fin && id !== "#btn-restart"); });
+  $("#btn-coach").disabled = b || !state.sessionId;
+  ["#btn-plan", "#btn-rehearse"].forEach(id => { $(id).disabled = b || !state.progress?.coach_turns; }); $("#btn-newmeeting").disabled = b;
   chat.classList.toggle("busy", b);
   if (b) { setStatus("thinking", label || "Thinking…"); $("#stage-line").textContent = label || "Let me think about that…"; const t = document.createElement("div"); t.className = "typing"; t.id = "typing"; t.innerHTML = "<i></i><i></i><i></i>"; chat.appendChild(t); chat.scrollTop = chat.scrollHeight; }
   else { $("#typing")?.remove(); }
@@ -294,19 +349,20 @@ async function api(path, body) {
   return r.json();
 }
 function showApp() { $("#start-card").hidden = true; $("#stage").hidden = false; $("#chat").hidden = false; $("#composer").hidden = false; $("#progress-bar").hidden = false; }
-async function start() {
-  $("#btn-start").disabled = true;
+async function start(mode) {
+  mode = mode === "coach" ? "coach" : "lesson";
+  $("#btn-start").disabled = true; $("#btn-start-coach").disabled = true;
   let name = $("#learner-name").value.trim(); name = name.charAt(0).toUpperCase() + name.slice(1);
   showApp();                                    // switch screens at once; don't wait on the network
   chat.innerHTML = ""; lastStepId = null;
-  Avatar.set("happy"); $("#stage-line").textContent = name ? `Hi ${name}!` : "Hi there!"; $("#stage-sub").textContent = "Getting your first lesson ready…";
+  Avatar.set("happy"); $("#stage-line").textContent = name ? `Hi ${name}!` : "Hi there!"; $("#stage-sub").textContent = mode === "coach" ? "Setting up meeting prep…" : "Getting your first lesson ready…";
   setBusy(true, "Getting ready…");
   try {
     if (!state.moduleId) { const mods = await api("/api/modules"); state.moduleId = mods[0].id; }
-    const res = await api("/api/session", { module_id: state.moduleId, learner_name: name || null });
+    const res = await api("/api/session", { module_id: state.moduleId, learner_name: name || null, mode });
     state.sessionId = res.session_id; try { localStorage.setItem("trainer.session", res.session_id); } catch (_) {}
     setBusy(false); renderProgress(res.progress); await playMessages(res.messages);
-  } catch (e) { setBusy(false); addMsg({ role: "bot", kind: "info", text: "Couldn't start: " + e.message }); $("#btn-start").disabled = false; }
+  } catch (e) { setBusy(false); addMsg({ role: "bot", kind: "info", text: "Couldn't start: " + e.message }); $("#btn-start").disabled = false; $("#btn-start-coach").disabled = false; }
 }
 function retryCard() {   // a failed send must not leave the tapped card dead
   const box = [...chat.querySelectorAll(".options:not(.retired)")].pop(); if (box?.reset) box.reset();
@@ -318,7 +374,7 @@ async function sendText(text, display) {
   addMsg({ role: "user", text: display || text });
   const p = state.progress;
   const slow = p && (p.phase === "roleplay" || p.activity_type === "open");
-  setBusy(true, p?.phase === "roleplay" ? `${p.persona?.name?.split(" ")[0] || "The customer"} is thinking…` : slow ? "Reading your answer…" : "Checking…");
+  setBusy(true, p?.phase === "coach" ? "Thinking about your meeting…" : ["roleplay", "rehearsal"].includes(p?.phase) ? `${p.persona?.name?.split(" ")[0] || "The customer"} is thinking…` : slow ? "Reading your answer…" : "Checking…");
   try { const res = await api(`/api/session/${state.sessionId}/message`, { text }); setBusy(false); renderProgress(res.progress); await playMessages(res.messages); }
   catch (e) { setBusy(false); addMsg({ role: "bot", kind: "info", text: "Something went wrong: " + e.message + " Your answer wasn't sent. Try again." }); retryCard(); afterPlay({ noMic: true }); }
 }
@@ -328,7 +384,7 @@ async function send() {
   await sendText(text); input.focus();
 }
 async function cmd(c) {
-  if (state.busy) return; stopSpeaking(true); showQuick([]); setBusy(true, c === "end_call" ? "Scoring your call…" : c === "hint" && state.progress?.phase === "roleplay" ? "Pausing the role-play…" : "One moment…");
+  if (state.busy) return; stopSpeaking(true); showQuick([]); setBusy(true, c === "coach_plan" ? "Writing your planner…" : c === "coach_rehearse" ? "Setting up your customer…" : c === "end_call" || c === "coach_end_call" ? "Scoring your call…" : c === "hint" && state.progress?.phase === "roleplay" ? "Pausing the role-play…" : "One moment…");
   try { const res = await api(`/api/session/${state.sessionId}/command`, { cmd: c }); setBusy(false); if (c === "restart") { chat.innerHTML = ""; lastStepId = null; activeCard = null; } renderProgress(res.progress); await playMessages(res.messages); }
   catch (e) { setBusy(false); addMsg({ role: "bot", kind: "info", text: e.message }); afterPlay({ noMic: true }); }
 }
@@ -338,10 +394,10 @@ function autosize() { input.style.height = "auto"; input.style.height = Math.min
 Avatar.mount($("#avatar-big"), "Facilitator");
 
 // ---------- wiring
-$("#btn-start").onclick = start;
+$("#btn-start").onclick = () => start("lesson");
 $("#btn-send").onclick = send;
 $("#btn-mic").onclick = toggleMic;
-$("#learner-name").addEventListener("keydown", (e) => { if (e.key === "Enter") start(); });
+$("#learner-name").addEventListener("keydown", (e) => { if (e.key === "Enter") start("lesson"); });
 $("#btn-stop").onclick = () => stopSpeaking();
 function ask(title, body, okLabel) {
   // In-page confirm: window.confirm() is blocked in embedded browsers and iframes, which made Restart look dead.
@@ -361,8 +417,14 @@ $("#btn-skip").onclick = async () => {
   if (state.progress?.phase === "roleplay" && !(await ask("Skip the practice call?", "You'll get no score for it and move to the last step.", "Skip call"))) return;
   cmd("skip");
 };
-$("#btn-hint").onclick = () => cmd("hint");
-$("#btn-endcall").onclick = async () => { if (state.busy) return; if (await ask("End the call?", "I'll score your call against the Relating protocol and give you feedback.", "End call")) cmd("end_call"); };
+const inRehearsal = () => state.progress?.phase === "rehearsal";
+$("#btn-hint").onclick = () => cmd(inRehearsal() ? "coach_hint" : "hint");
+$("#btn-coach").onclick = () => { if (!state.sessionId) return; cmd(["coach", "rehearsal"].includes(state.progress?.phase) ? "coach_end" : "coach_start"); };
+$("#btn-plan").onclick = () => cmd("coach_plan");
+$("#btn-rehearse").onclick = () => cmd("coach_rehearse");
+$("#btn-newmeeting").onclick = async () => { if (state.busy) return; if (!state.progress?.coach_turns || await ask("Start on a different meeting?", "This clears the current meeting prep and planner. Your lesson progress is kept.", "New meeting")) cmd("coach_new"); };
+$("#btn-start-coach").onclick = () => start("coach");
+$("#btn-endcall").onclick = async () => { if (state.busy) return; if (await ask("End the call?", "I'll score your call against the Relating protocol and give you feedback.", "End call")) cmd(inRehearsal() ? "coach_end_call" : "end_call"); };
 $("#btn-restart").onclick = async () => {
   if (!state.sessionId || state.busy) return;
   stopSpeaking(true);
@@ -401,7 +463,7 @@ async function resume(sid) {
   try {
     const res = await api(`/api/session/${sid}`);
     if (res.progress.phase === "done") return;
-    const b = document.createElement("button"); b.textContent = `Resume previous session (step ${res.progress.step_index + 1} of ${res.progress.step_total})`;
+    const b = document.createElement("button"); b.textContent = ["coach", "rehearsal"].includes(res.progress.phase) ? "Resume your meeting prep" : `Resume previous session (step ${res.progress.step_index + 1} of ${res.progress.step_total})`;
     b.onclick = () => resume(sid); $("#btn-start").insertAdjacentElement("afterend", b);
   } catch (_) { try { localStorage.removeItem("trainer.session"); } catch (_) {} }
 })();
