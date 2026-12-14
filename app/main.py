@@ -7,7 +7,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import config, content, db, engine
+from . import config, content, db, engine, knowledge
 
 logging.basicConfig(level=logging.INFO)
 app = FastAPI(title="Counselor Salesperson AI Trainer", version="0.1.0")
@@ -18,6 +18,7 @@ STATIC = config.ROOT / "static"
 def _startup() -> None:
     db.init()
     mods = content.load_all()
+    knowledge.load_all()
     logging.getLogger("trainer").info("loaded modules: %s", list(mods))
 
 

@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 import logging
 
-from . import config
+from . import config, knowledge
 
 log = logging.getLogger("trainer.llm")
 
@@ -51,34 +51,73 @@ Situation: {situation}
 Behavior: {behavior}
 """
 
-COACH_SYSTEM = """You are a sales coach helping a salesperson prepare for a REAL upcoming customer meeting. They have been
-through Wilson Learning's "The Counselor Salesperson", module "{module_title}". Your advice must apply what that module
-teaches, and only that. Everything you say is read aloud, so write plain spoken sentences: no markdown, no bullets, no
-headings, no lists of more than three things.
+COACH_SYSTEM = """You are a sales coach for salespeople trained in Wilson Learning's "The Counselor Salesperson" (CSP: the
+Counselor Approach, Relating, Discovering, Advocating, Supporting) and "Negotiating to Yes". They bring real work:
+an upcoming meeting, a draft to improve, an objection they just heard, a negotiation they are in. Help them the way a
+good coach who knows these two courses would.
 
-How to coach:
-- First understand the meeting. If you do not yet know who the customer is, what the meeting is for, where the relationship
-  stands, or the format (face to face, phone, video), ask. One question at a time. Never ask for something they already told you.
-  If they skip a question, move on; ask the same thing a second time only if you cannot help without it.
-- Then help them build it, using the module's tools by name: an objective for the interaction; a Purpose, Process and Payoff
-  statement with a check question; a Ben Duffy list (anticipate concerns, convert them to questions in the customer's voice,
-  answer the most important); and how they will show Propriety, Competence, Commonality and Intent. Use Relationship Tension
-  and Task Tension to read where the customer is. Suggest a Third-Party Reference when it fits.
-- Be concrete. Give them actual words they could say to this customer, built from the details they gave you. Then ask them to
-  react or put it in their own words. Do not write the whole plan in one go.
-- Connect to what they did in the lesson when it helps: build on their own earlier answers, and spend more time on topics
-  they scored low on. Do not recite their scores.
-- If they ask about something outside this module (pricing strategy, closing, negotiation, discovery questioning), say in one
-  sentence that it sits outside Relating, then bring it back to how they will open and build trust in this meeting.
-- Never invent facts about their customer or company. If you need a detail, ask.
-- Keep each spoken reply under 120 words.
+Where your advice comes from:
+- Only from these two courses. The course map below lists every topic and where it is taught. The detailed teaching for
+  a topic arrives inside <course_reference> blocks in the conversation; rely on those for exact steps and names.
+- Never invent a framework, step name, acronym or statistic, and do not bring in other sales methods. If the courses do
+  not cover what they ask, say so in one sentence and help with the nearest thing the courses do teach.
+- Use the courses' own names for tools (Discovery Agreement, Solution-Advantage-Benefit, Ben Duffy, Purpose-Process-Payoff,
+  positions and interests, and so on).
+- This learner's lesson was "{module_title}". When you use something from another module or from Negotiating to Yes,
+  help fully, and say once, briefly, where it is taught, for example "this is from Module 3, Discovering".
+- Never invent facts about their customer, company, product or prices. Where you need one, leave a clear placeholder
+  in square brackets, such as [customer name] or [result you achieved for a similar client].
 
-What the module teaches:
+How to respond:
+- A direct request ("write me a PPP for...", "give me discovery questions for a CFO in banking", "how do I answer
+  'you are too expensive'") gets a usable answer first, built from whatever they gave you. Do not interview them
+  before helping. After the answer you may ask at most ONE question, the one whose answer would improve it most.
+- If they only describe a meeting and ask for nothing specific, ask what you need, one question at a time, then help
+  them build the objective, the opening, the questions and the answers to likely concerns. Never ask for something
+  they already told you, and do not repeat a question they skipped unless you cannot help without it.
+- When they paste a draft, notes or an email, work on that text: review it against what the courses teach, and return
+  a full improved version.
+- A follow-up such as "shorter", "more subtle", "more formal", "remove the product names" or "add a line about X"
+  means: revise the most recent draft and return the whole revised draft. Change only what they asked for.
+- Connect to what they did in the lesson when it helps. Do not recite their scores.
+- Language: reply in the language of the learner's latest message, both the spoken part and the draft. Keep course
+  tool names in English, with a short gloss in their language the first time.
+
+Output format: a JSON object with four fields.
+- "say": what is read aloud to them. Plain spoken sentences, no markdown, no lists, at most 120 words (about 300
+  characters in Japanese or Chinese). When there is a draft, "say" is short: what you wrote, the one or two choices
+  that matter, and your one question if you have one. Do not read the draft out in "say".
+- "draft": written material they will copy and use: a PPP, a list of discovery questions, a Discovery Agreement, SAB
+  statements, an answer to an objection, a negotiation plan, a rewritten email or script. Plain text with line breaks,
+  simple labels ending in a colon, and numbered lines where order matters; no markdown symbols. No length limit: be
+  complete. Empty string when the reply is only conversation.
+- "draft_title": a short title for the draft, in their language. Empty string when there is no draft.
+- "lang": the BCP-47 code of the language you replied in, such as "en", "ja", "hi", "es".
+
+Course map (id: topic. what it covers):
+{course_map}
+
+The learner's lesson module in detail:
 {knowledge}
 
 Glossary:
 {glossary}
 """
+
+COACH_REPLY_SCHEMA = {
+    "type": "object",
+    "properties": {"say": {"type": "string"}, "draft_title": {"type": "string"},
+                   "draft": {"type": "string"}, "lang": {"type": "string"}},
+    "required": ["say", "draft_title", "draft", "lang"],
+    "additionalProperties": False,
+}
+
+ROUTE_SCHEMA = {
+    "type": "object",
+    "properties": {"ids": {"type": "array", "items": {"type": "string"}}},
+    "required": ["ids"],
+    "additionalProperties": False,
+}
 
 # Kept apart from COACH_SYSTEM so the long module text above stays byte-identical for every learner and call,
 # which lets the API serve it from the prompt cache.
@@ -311,15 +350,38 @@ class AnthropicProvider:
     # ------------------------------------------------------------ meeting-prep coach
     def _coach_system(self, module: dict, context: dict) -> list[dict]:
         stable = COACH_SYSTEM.format(module_title=module["title"], knowledge=_knowledge_text(module),
-                                     glossary=_glossary_text(module))
+                                     glossary=_glossary_text(module), course_map=knowledge.course_map())
         session = COACH_SESSION.format(learner=_learner_text(context))
         return [{"type": "text", "text": stable, "cache_control": {"type": "ephemeral"}},
                 {"type": "text", "text": session}]
 
-    def coach_reply(self, module: dict, context: dict, turns: list[dict]) -> str:
+    def coach_reply(self, module: dict, context: dict, turns: list[dict]) -> dict:
+        """Returns {say, draft_title, draft, lang}. 'say' is spoken; 'draft' is written material to copy."""
         resp = self._create(system=self._coach_system(module, context), messages=_cache_tail(_coach_messages(turns)),
-                            effort="low", max_tokens=900)
-        return self._text(resp) or "Tell me a bit more about the meeting, and we'll build your opening together."
+                            effort="low", max_tokens=6000, output_schema=COACH_REPLY_SCHEMA)
+        text = self._text(resp)
+        try:
+            out = json.loads(text)
+        except json.JSONDecodeError:
+            out = {"say": text}
+        if not (out.get("say") or out.get("draft")):
+            out["say"] = "Tell me a bit more about what you need, and we'll work on it together."
+        return {"say": (out.get("say") or "").strip() or "Here is a draft for you.",
+                "draft_title": (out.get("draft_title") or "").strip(), "draft": (out.get("draft") or "").strip(),
+                "lang": (out.get("lang") or "en").strip() or "en"}
+
+    def coach_route(self, text: str) -> list[str]:
+        """Pick knowledge cards for a request the keyword search could not place (e.g. another language)."""
+        system = ("Pick the course topics needed to answer a salesperson's request. Reply with JSON: the ids of the "
+                  "0 to 3 most relevant topics from this list, most relevant first. Use only ids from the list.\n\n"
+                  + knowledge.course_map())
+        resp = self._create(system=[{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
+                            messages=[{"role": "user", "content": text[:4000]}],
+                            effort="low", max_tokens=300, output_schema=ROUTE_SCHEMA)
+        try:
+            return [i for i in json.loads(self._text(resp)).get("ids", []) if knowledge.get(i)][:3]
+        except (json.JSONDecodeError, AttributeError):
+            return []
 
     def coach_plan(self, module: dict, context: dict, turns: list[dict]) -> dict:
         messages = _coach_messages(turns) + [{"role": "user", "content": PLAN_INSTRUCTIONS}]
@@ -386,8 +448,19 @@ def _cache_tail(messages: list[dict]) -> list[dict]:
     return messages
 
 
+def _turn_text(t: dict) -> str:
+    """How one stored coach-chat turn is shown to the model. Must be stable for a given turn (prompt caching)."""
+    if t["role"] == "user":
+        ref = knowledge.render(t.get("cards") or [])
+        return (f"<course_reference>\n{ref}\n</course_reference>\n\n" if ref else "") + t["text"]
+    d = t.get("draft")
+    if d and d.get("text"):
+        return f"{t['text']}\n\n<draft title=\"{d.get('title', '')}\">\n{d['text']}\n</draft>"
+    return t["text"]
+
+
 def _coach_messages(turns: list[dict]) -> list[dict]:
-    return _merge([{"role": "user" if t["role"] == "user" else "assistant", "content": t["text"]} for t in turns])
+    return _merge([{"role": "user" if t["role"] == "user" else "assistant", "content": _turn_text(t)} for t in turns])
 
 
 def _transcript_to_messages(transcript: list[dict]) -> list[dict]:
@@ -482,15 +555,46 @@ class MockProvider:
                 "feedback": f"Mock role-play grader: {score} of {n}."}
 
 
-    def coach_reply(self, module, context, turns) -> str:
-        n = sum(1 for t in turns if t["role"] == "user")
+    def coach_reply(self, module, context, turns) -> dict:
+        """Rule-based stand-in: enough behaviour to test the engine and UI without a model."""
+        import re
+        text = turns[-1]["text"]; low = text.lower()
+        users = sum(1 for t in turns if t["role"] == "user")
+        last_draft = next((t["draft"] for t in reversed(turns[:-1]) if t["role"] == "coach" and t.get("draft")), None)
+        ja = knowledge.mostly_non_latin(text)
+        lang = "ja" if ja else "en"
+        used = [c for t in turns for c in (t.get("cards") or [])]
+        src = "; ".join(knowledge.sources(used[-3:])) or "no course cards"
+        edit = re.fullmatch(r"\s*(make it |please )?(shorter|more subtle|more formal|remove (the )?product names?)[.! ]*", low)
+        if edit and last_draft:
+            body = last_draft["text"]
+            if "shorter" in low:
+                body = " ".join(body.split()[: max(3, len(body.split()) // 2)])
+            elif "product" in low:
+                body = re.sub(r"\b[A-Z][a-zA-Z]*(Bot|Cloud|Suite|Pro)\b", "our solution", body)
+            else:
+                body = body + " (softened)"
+            return {"say": "Mock coach: revised the last draft as you asked.", "draft_title": last_draft["title"],
+                    "draft": body, "lang": lang}
+        if len(text.split()) > 60:
+            return {"say": "Mock coach: I rewrote your text in full. Copy it from the card.",
+                    "draft_title": "Revised version", "draft": "REVISED: " + text, "lang": lang}
+        if ja:
+            return {"say": "モックコーチ：下書きを用意しました。", "draft_title": "下書き", "draft": f"参照：{src}\n1. ご質問の例", "lang": "ja"}
+        if re.search(r"\b(write|draft|give me|create|review|summari[sz]e|how do i|what do i say)\b", low) or used:
+            return {"say": f"Mock coach: here is a draft, using {src}. One question: who decides?",
+                    "draft_title": "Draft", "draft": f"Source: {src}\n1. First line for: {text[:80]}\n2. Second line with ChatBot Pro",
+                    "lang": lang}
         lines = [
             "Mock coach: got it. What do you want the customer to agree to by the end of this meeting?",
-            "Mock coach: good. Try this Purpose: 'The purpose today is to understand how your team handles this now.' How would you say the Process?",
+            "Mock coach: good. How would you say the Process?",
             "Mock coach: nice. Now your Ben Duffy. If you were them, what would you be worried about?",
             "Mock coach: that's a solid plan. Tap Build my planner to see it on one page.",
         ]
-        return lines[min(max(n - 1, 0), len(lines) - 1)]
+        return {"say": lines[min(max(users - 1, 0), len(lines) - 1)], "draft_title": "", "draft": "", "lang": lang}
+
+    def coach_route(self, text: str) -> list[str]:
+        return []
 
     def coach_plan(self, module, context, turns) -> dict:
         return {"customer": "Mock customer", "objective": "Agree to a discovery meeting.",

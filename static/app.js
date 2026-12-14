@@ -16,9 +16,21 @@ function setStatus(kind, text) {
 
 // ---------- voice out: browser text-to-speech
 const synth = window.speechSynthesis;
-let voices = [], speakToken = 0;
+let voices = [], allVoices = [], speakToken = 0;
+const LOCALE = { en: "en-US", ja: "ja-JP", hi: "hi-IN", es: "es-ES", fr: "fr-FR", de: "de-DE", zh: "zh-CN", ko: "ko-KR", pt: "pt-BR", it: "it-IT" };
+const baseLang = (l) => (l || "en").toLowerCase().split("-")[0];
+// A voice for a reply language. English keeps the voice the learner picked; other languages use a system voice.
+function voiceFor(lang) {
+  const b = baseLang(lang);
+  if (b === "en") return voices[$("#voice").value] || null;
+  const match = allVoices.filter(v => v.lang.toLowerCase().replace("_", "-").startsWith(b));
+  return match.find(v => /Kyoko|O-ren|Google|Microsoft|Lekha|Monica|Amelie|Anna|Tingting|Yuna/.test(v.name)) || match[0] || null;
+}
+let convLang = "en";                 // language of the coach's latest reply; the mic follows it on "Auto"
+function micLocale() { const pick = $("#mic-lang").value; return pick !== "auto" ? pick : (LOCALE[baseLang(convLang)] || "en-US"); }
 function loadVoices() {
-  voices = synth ? synth.getVoices().filter(v => v.lang.startsWith("en")) : [];
+  allVoices = synth ? synth.getVoices() : [];
+  voices = allVoices.filter(v => v.lang.startsWith("en"));
   const sel = $("#voice"); sel.innerHTML = "";
   voices.forEach((v, i) => { const o = document.createElement("option"); o.value = i; o.textContent = v.name; sel.appendChild(o); });
   const pref = voices.findIndex(v => /Samantha|Google US English|Microsoft Aria|Daniel/.test(v.name));
@@ -44,14 +56,16 @@ function stopSpeaking(opts) {
   if (wasPlaying) afterPlay({ noMic: true });
   else if (state.progress && !state.busy && !listening) afterPlay({ noMic: true });
 }
-function speak(text, onWord) {
+function speak(text, onWord, lang) {
   if (!synth || !$("#tts").checked) { onWord && onWord(text.length); return Promise.resolve(); }
   synth.cancel();
   const myToken = ++speakToken;
   return new Promise(res => {
     const u = new SpeechSynthesisUtterance(text);
-    const v = voices[$("#voice").value]; if (v) u.voice = v;
-    u.rate = 1.06;
+    const b = baseLang(lang), v = voiceFor(lang); if (v) u.voice = v;
+    if (b !== "en") u.lang = v ? v.lang : (LOCALE[b] || b);
+    u.rate = b === "en" ? 1.06 : 1;
+    const cps = /^(ja|zh|ko)$/.test(b) ? 7 : 16;      // caption speed when the engine sends no word boundaries
     u.onstart = () => { if (myToken === speakToken) { avatar.classList.add("speaking"); setStatus("speaking", "Speaking… (tap Stop or the mic to interrupt)"); } };
     // Captions: reveal by boundary events when the engine gives them, else by a time estimate (~16 chars/s).
     let revealed = 0, started = 0, sawBoundary = false;
@@ -60,7 +74,7 @@ function speak(text, onWord) {
     const ticker = setInterval(() => {
       if (myToken !== speakToken) { clearInterval(ticker); return; }
       if (!started && synth.speaking) started = Date.now();
-      if (started && !sawBoundary) reveal(Math.floor((Date.now() - started) / 1000 * 16 * (u.rate || 1)));
+      if (started && !sawBoundary) reveal(Math.floor((Date.now() - started) / 1000 * cps * (u.rate || 1)));
     }, 120);
     u.onend = u.onerror = () => { clearInterval(ticker); avatar.classList.remove("speaking"); onWord && onWord(text.length); res(); };
     synth.speak(u);
@@ -88,7 +102,8 @@ function toggleMic() {
   if (listening) { rec.stop(); return; }
   stopSpeaking(true);                  // barge-in: tapping the mic interrupts the bot
   baseText = input.value; listening = true; $("#btn-mic").classList.add("listening");
-  setStatus("listening", "Listening… tap mic again when done"); rec.start();
+  rec.lang = micLocale();
+  setStatus("listening", rec.lang.startsWith("en") ? "Listening… tap mic again when done" : `Listening (${rec.lang})… tap mic again when done`); rec.start();
 }
 
 // ---------- rendering
@@ -123,6 +138,9 @@ function addMsg(m, { instant = false, live = false } = {}) {
   el.reveal = (n) => { body.textContent = m.text.slice(0, n); chat.scrollTop = chat.scrollHeight; };
   if (m.kind === "activity" && m.activity) renderActivity(el, m.activity, instant && !live);
   if (m.kind === "plan" && m.plan) renderPlan(el, m.plan);
+  if (m.kind === "coach" && m.lang) convLang = m.lang;
+  if (m.kind === "coach" && m.draft?.text) renderDraft(el, m.draft, m.sources);
+  else if (m.kind === "coach" && m.sources?.length) { const src = document.createElement("div"); src.className = "sources"; src.textContent = "From: " + m.sources.join(" · "); el.appendChild(src); }
   if (m.kind === "feedback" && !m.quick && (m.met?.length || m.missed?.length)) {
     const r = document.createElement("div"); r.className = "rubric";
     (m.met || []).forEach(x => { const d = document.createElement("div"); d.textContent = x; r.appendChild(d); });
@@ -139,6 +157,27 @@ function planAsText(pl) {
     `PAYOFF: ${pl.payoff}`, `CHECK: ${pl.check}`, ``, `BEN DUFFY`, bd, ``, `CREDIBILITY`, `  Propriety: ${pl.propriety}`, `  Competence: ${pl.competence}`,
     `  Commonality: ${pl.commonality}`, `  Intent: ${pl.intent}`, ``, `WATCH FOR: ${pl.watch_for}`,
     ...(pl.gaps?.length ? [``, `STILL TO DECIDE: ${pl.gaps.join("; ")}`] : [])].join("\n");
+}
+async function copyText(text, btn, label, host) {
+  try { await navigator.clipboard.writeText(text); btn.textContent = "Copied"; }
+  catch (_) {                      // clipboard blocked (embedded pane, http): show the text selected instead
+    if (!host.querySelector(".plan-copy")) { const ta = document.createElement("textarea"); ta.value = text; ta.readOnly = true; ta.className = "plan-copy"; host.appendChild(ta); ta.select(); }
+    btn.textContent = "Select and copy below";
+  }
+  setTimeout(() => { if (btn.textContent === "Copied") btn.textContent = label; }, 2000);
+}
+// Written material from the coach (a PPP, questions, a Discovery Agreement…): shown in full, never read aloud.
+function renderDraft(el, draft, sources) {
+  const card = document.createElement("div"); card.className = "draft";
+  const head = document.createElement("div"); head.className = "draft-head";
+  const title = document.createElement("strong"); title.textContent = draft.title || "Draft";
+  const copy = document.createElement("button"); copy.textContent = "Copy"; copy.className = "copy";
+  copy.onclick = () => copyText(draft.text, copy, "Copy", card);
+  head.append(title, copy);
+  const body = document.createElement("pre"); body.className = "draft-body"; body.textContent = draft.text;
+  card.append(head, body);
+  if (sources?.length) { const src = document.createElement("div"); src.className = "sources"; src.textContent = "From: " + sources.join(" · "); card.appendChild(src); }
+  el.appendChild(card);
 }
 function renderPlan(el, pl) {
   const card = document.createElement("div"); card.className = "plan";
@@ -273,7 +312,7 @@ function renderProgress(p) {
     $("#turns").textContent = `Turn ${p.turns_used} / ${p.max_turns}`;
   }
   const tapOnly = p.phase === "asked" && (p.activity_type === "choice" || p.activity_type === "order");
-  input.placeholder = coach ? (p.coach_turns ? "Ask your coach about this meeting…" : "Who are you meeting, and what is it for?") : p.phase === "done" ? "Module complete" : rp ? "Speak to the customer…" : tapOnly ? "Tap an option, or ask a question…" : "Type or speak your answer…";
+  input.placeholder = coach ? (p.coach_turns ? "Ask, paste a draft, or say “shorter”…" : "Describe your meeting, ask for a draft, or paste your notes…") : p.phase === "done" ? "Module complete" : rp ? "Speak to the customer…" : tapOnly ? "Tap an option, or ask a question…" : "Type or speak your answer…";
   input.disabled = p.phase === "done"; $("#btn-mic").disabled = p.phase === "done" || state.busy; $("#btn-send").disabled = p.phase === "done" || state.busy;
 }
 const pause = (ms) => new Promise(r => setTimeout(r, ms));
@@ -294,7 +333,7 @@ async function playMessages(msgs) {
     const el = addMsg(m);
     playCurrent = { el, text: m.text };
     if (m.kind === "activity" && m.activity.type !== "open") { await speak(m.text); }
-    else { await speak(m.text, el.reveal); if (gen === playGen) el.reveal(m.text.length); }
+    else { await speak(m.text, el.reveal, m.lang); if (gen === playGen) el.reveal(m.text.length); }
     if (gen !== playGen) return;                 // stopped or superseded: stopSpeaking already flushed the rest
     await pause(!$("#tts").checked || !synth ? (m.kind === "teach" ? 500 : 250) : 150);
     if (gen !== playGen) return;
@@ -316,9 +355,13 @@ function afterPlay({ noMic = false } = {}) {
     const ask = (t) => () => sendText(t);
     showQuick(p.coach_turns ? [["Help me write my PPP", ask("Help me write the Purpose, Process and Payoff for this meeting.")],
       ["What might they be worried about?", ask("What concerns might this customer have about the meeting? Help me build my Ben Duffy.")],
-      ["How do I show credibility?", ask("How should I show Propriety, Competence, Commonality and Intent in this meeting?")]] : []);
+      ["How do I show credibility?", ask("How should I show Propriety, Competence, Commonality and Intent in this meeting?")]]
+      : [["Discovery questions for a CFO", ask("Give me discovery questions for a first meeting with a CFO at a mid-size bank.")],
+         ["They say we're too expensive", ask("My customer says our price is too high and a competitor is cheaper. How do I respond?")],
+         ["Write a PPP", ask("Write me a PPP for a first meeting with a new prospect.")],
+         ["Negotiating with procurement", ask("I'm about to negotiate with procurement and they are a hard bargainer. Help me prepare.")]]);
     if (auto) toggleMic();
-    if (!listening) setStatus("yourturn", p.coach_turns ? "Ask your coach, or build your planner" : "Tell me about your meeting");
+    if (!listening) setStatus("yourturn", p.coach_turns ? "Ask your coach, or build your planner" : "Describe your meeting, ask for a draft, or paste one");
   } else if (p?.phase === "rehearsal") {
     showQuick([["Teach me", () => cmd("coach_hint")]]);
     if (auto) toggleMic();

@@ -12,7 +12,7 @@ import random
 import re
 import uuid
 
-from . import content, db
+from . import knowledge, content, db
 from .llm import get_provider
 
 STATE_VERSION = 3
@@ -311,7 +311,9 @@ def message(session_id: str, text: str) -> dict | None:
         return None
     module = content.get(state["module_id"])
     step = _step(module, state)
-    text = (text or "").strip()[:4000]
+    text = (text or "").strip()
+    if state.get("mode", "lesson") == "lesson":
+        text = text[:4000]        # lesson answers are short; the coach takes long pasted text and has its own limit
     out: list[dict] = []
     if not text:
         out.append(_bot(state, "I didn't catch anything there. Try again.", "info",
@@ -544,8 +546,28 @@ def _coach_context(module: dict, state: dict) -> dict:
 
 def _coach_say(state: dict, text: str, kind: str = "coach", extra: dict | None = None) -> dict:
     if kind == "coach":
-        state["coach"]["turns"].append({"role": "coach", "text": text})
+        turn = {"role": "coach", "text": text}
+        if extra and extra.get("draft"):
+            turn["draft"] = extra["draft"]          # kept so "shorter" / "more subtle" can revise it next turn
+        state["coach"]["turns"].append(turn)
     return _bot(state, text, kind, None, extra)
+
+
+MAX_COACH_INPUT = 20000      # characters; room for a pasted proposal or call notes
+
+
+def _pick_cards(state: dict, text: str) -> list[str]:
+    """Course cards to load for this request. Each card enters a conversation once and then stays in it."""
+    turns = state["coach"]["turns"]
+    loaded = {c for t in turns for c in (t.get("cards") or [])}
+    ids = knowledge.search(text, exclude=loaded)
+    non_latin = knowledge.mostly_non_latin(text)
+    # Short follow-ups ("shorter", "more formal") are edits of the last draft, not new topics: no lookup for those.
+    long_enough = len(text.strip()) >= ((30 if loaded else 6) if non_latin else 20)
+    if not ids and long_enough and (non_latin or not loaded or len(text.split()) >= 5):
+        # keyword search is English-centred; let the model place requests it cannot (other languages, odd phrasing)
+        ids = [i for i in provider().coach_route(text) if i not in loaded]
+    return ids
 
 
 def _coach_start(module: dict, state: dict) -> list[dict]:
@@ -554,8 +576,9 @@ def _coach_start(module: dict, state: dict) -> list[dict]:
     if state["coach"]["turns"]:
         return [_coach_say(state, "Welcome back. Let's pick up your meeting prep where we left it. What would you like to work on?")]
     hi = f"Let's get you ready for a real meeting, {name}." if name else "Let's get you ready for a real meeting."
-    return [_coach_say(state, f"{hi} Tell me who you're meeting, what the meeting is for, and where things stand "
-                              "with them. A couple of sentences is plenty.")]
+    return [_coach_say(state, f"{hi} Tell me who you're meeting and what it's for, or just ask for what you need: "
+                              "discovery questions, a Discovery Agreement, an answer to a price objection, "
+                              "a negotiation plan. You can paste a draft and I'll improve it. Any language works.")]
 
 
 def _coach_message(module: dict, state: dict, text: str) -> list[dict]:
@@ -564,9 +587,18 @@ def _coach_message(module: dict, state: dict, text: str) -> list[dict]:
     intent = _intent(text)
     if intent == "restart":
         return [_bot(state, "To start the lesson over, tap Restart at the top. To prepare a different meeting, tap New meeting.", "info", None)]
-    state["coach"]["turns"].append({"role": "user", "text": text})
-    reply = provider().coach_reply(module, _coach_context(module, state), state["coach"]["turns"])
-    return [_coach_say(state, reply)]
+    if len(text) > MAX_COACH_INPUT:
+        return [_bot(state, f"That is longer than I can take in one go ({len(text):,} characters; the limit is "
+                            f"{MAX_COACH_INPUT:,}). Paste the part you most want help with.", "info", None)]
+    cards = _pick_cards(state, text)
+    state["coach"]["turns"].append({"role": "user", "text": text, "cards": cards})
+    r = provider().coach_reply(module, _coach_context(module, state), state["coach"]["turns"])
+    extra = {"lang": r["lang"]}
+    if r["draft"]:
+        extra["draft"] = {"title": r["draft_title"] or "Draft", "text": r["draft"]}
+    if cards:
+        extra["sources"] = knowledge.sources(cards)
+    return [_coach_say(state, r["say"], "coach", extra)]
 
 
 def _coach_command(module: dict, state: dict, cmd: str) -> list[dict]:

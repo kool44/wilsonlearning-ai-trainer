@@ -67,6 +67,19 @@ from the **Meeting prep** button in the top bar at any point, or from the final 
 
 Leaving meeting prep returns to the exact lesson question the learner was on.
 
+**Scope of the coach.** The lesson covers one module, but the coach answers from the whole of *The Counselor
+Salesperson* (Counselor Approach, Relating, Discovering, Advocating, Supporting) and *Negotiating to Yes*. The courses
+are held as short topic cards in `content/knowledge/*.json` (distilled from the course guides). `app/knowledge.py`
+loads only the cards that match each request into the conversation, and the coach names the module a tool comes from.
+
+- Direct requests ("write me a PPP for…", "discovery questions for a CFO in banking") get a usable draft first, then
+  at most one question.
+- Written material (questions, a Discovery Agreement, SAB statements, objection answers, a negotiation plan) comes back
+  as a draft card with a Copy button. Only a short summary is spoken.
+- Pasted notes or drafts up to 20,000 characters are accepted. "Shorter", "more subtle", "remove product names"
+  revise the last draft.
+- The coach replies in the learner's language; the voice and the microphone follow it (override under "Mic language").
+
 ## Learner controls (UX)
 
 - Lessons are delivered as short spoken "beats" (20 to 45 words each), one at a time. The learner says

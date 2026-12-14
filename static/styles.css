@@ -139,3 +139,22 @@ button.icon{padding:7px 10px}#btn-hf.on{background:#223259;border-color:var(--ac
 .plan button{align-self:flex-start;margin-top:10px}
 .plan-copy{width:100%;height:160px;margin-top:8px;background:var(--panel2);color:var(--text);border:1px solid #2b3449;border-radius:8px;font:12px/1.4 ui-monospace,monospace;padding:8px}
 @media (max-width:820px){.coach-card{flex-wrap:wrap;margin:10px 14px 0}.persona-side.row{width:100%;justify-content:flex-start}.plan-row{grid-template-columns:1fr;gap:2px}}
+
+/* --- coach drafts, sources, start choices --- */
+.draft{margin-top:12px;background:var(--panel2);border:1px solid #2b3449;border-radius:10px;white-space:normal}
+.draft-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 12px;border-bottom:1px solid #2b3449}
+.draft-head strong{font-size:13px;color:#99f6e4}
+.draft-head .copy{padding:4px 12px;font-size:12px}
+.draft-body{margin:0;padding:12px;font:14px/1.55 inherit;font-family:inherit;white-space:pre-wrap;word-break:break-word;max-height:460px;overflow:auto}
+.sources{font-size:11px;color:var(--muted);padding:6px 12px 8px}
+.msg.coach > .sources{padding:8px 0 0}
+.msg.coach:has(.draft){max-width:760px;width:100%}
+.draft .plan-copy{margin:0 12px 12px;width:calc(100% - 24px)}
+.start-choices{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.start-choices .choice{display:flex;flex-direction:column;gap:10px;padding:16px;background:var(--panel2);border:1px solid #2b3449;border-radius:12px}
+.start-choices h3{margin:0;font-size:15px}.start-choices p{margin:0;font-size:13px;flex:1}
+.start-choices button{width:100%}
+#start-card{max-width:760px}
+.mic-lang{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted);width:100%}
+.mic-lang select{flex:1;min-width:0}
+@media (max-width:820px){.start-choices{grid-template-columns:1fr}}

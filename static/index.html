@@ -18,7 +18,13 @@
       <div class="score-line"><span>Score</span><strong id="score-total">0 / 0</strong></div>
       <div class="voice-row"><label><input type="checkbox" id="tts" checked> Voice on</label>
         <label title="Send automatically when you stop talking"><input type="checkbox" id="handsfree"> Hands-free</label></div>
-      <div class="voice-row"><select id="voice"></select></div>
+      <div class="voice-row"><select id="voice" title="Voice for English"></select></div>
+      <div class="voice-row"><label class="mic-lang">Mic language
+        <select id="mic-lang" title="Language the microphone listens for. Auto follows the language your coach is replying in.">
+          <option value="auto">Auto</option><option value="en-US">English</option><option value="ja-JP">日本語</option>
+          <option value="hi-IN">हिन्दी</option><option value="es-ES">Español</option><option value="fr-FR">Français</option>
+          <option value="de-DE">Deutsch</option><option value="zh-CN">中文</option><option value="ko-KR">한국어</option>
+        </select></label></div>
     </div>
   </aside>
 
@@ -44,18 +50,20 @@
     <section id="start-card">
       <h1>The Counselor Salesperson</h1>
       <h2 id="start-module">Learning and Applying the Skills of Relating</h2>
-      <p>About 20 minutes, 12 short steps. Every run draws different questions and a different customer.</p>
-      <ol class="how">
-        <li><b>Listen</b><span>A short spoken lesson, two or three lines. Tap Stop any time to read it instead.</span></li>
-        <li><b>Answer</b><span>One question per step: tap an option, put items in order, or answer in your own words.</span></li>
-        <li><b>Get feedback</b><span>Instant feedback, then the next step. Near the end you run a live practice call with an AI customer.</span></li>
-      </ol>
-      <p class="tip">Speak or type. Stuck? Say or tap <b>Hint</b>. You can also say “repeat” or “skip”.</p>
       <label>Your first name <input id="learner-name" placeholder="optional" autocomplete="given-name"></label>
-      <button id="btn-start" class="primary">Start the lesson</button>
-      <div class="or">or, if you have a real meeting coming up</div>
-      <button id="btn-start-coach">Prepare for a real meeting</button>
-      <p class="tip">Meeting prep: describe your meeting and your coach helps you plan the opening with what this module teaches, writes it up as a one-page planner, and can play your customer so you rehearse. Available any time from the top bar.</p>
+      <div class="start-choices">
+        <div class="choice">
+          <h3>Learn the skills</h3>
+          <p>About 20 minutes, 12 short steps. Listen to a short lesson, answer one question per step, get instant feedback, then run a practice call with an AI customer. Different questions every run.</p>
+          <button id="btn-start" class="primary">Start the lesson</button>
+        </div>
+        <div class="choice">
+          <h3>Get help with real work</h3>
+          <p>No lesson needed. Describe a real meeting, ask for discovery questions, a Discovery Agreement, an answer to a price objection or a negotiation plan, or paste a draft to improve. Then rehearse with your customer.</p>
+          <button id="btn-start-coach" class="primary">Prepare for a real meeting</button>
+        </div>
+      </div>
+      <p class="tip">Speak or type, in any language. Advice follows The Counselor Salesperson and Negotiating to Yes. Meeting prep is also in the top bar at any time.</p>
     </section>
 
     <section id="coach-bar" class="persona-card coach-card" hidden>
