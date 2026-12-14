@@ -71,15 +71,18 @@ How to coach:
 - If they ask about something outside this module (pricing strategy, closing, negotiation, discovery questioning), say in one
   sentence that it sits outside Relating, then bring it back to how they will open and build trust in this meeting.
 - Never invent facts about their customer or company. If you need a detail, ask.
-- Keep each reply under {max_words} words.
+- Keep each spoken reply under 120 words.
 
 What the module teaches:
 {knowledge}
 
 Glossary:
 {glossary}
+"""
 
-What this learner did in the lesson:
+# Kept apart from COACH_SYSTEM so the long module text above stays byte-identical for every learner and call,
+# which lets the API serve it from the prompt cache.
+COACH_SESSION = """What this learner did in the lesson:
 {learner}
 """
 
@@ -109,6 +112,9 @@ PLAN_SCHEMA = {
 }
 
 PLAN_INSTRUCTIONS = """Write this salesperson's Relating Planner for the meeting discussed above, as JSON.
+The spoken word limit does not apply here: write every field in full.
+Each field holds only the words to say or do: no "Draft:" labels and no notes to the salesperson inside a field.
+Anything they still need to confirm or supply goes in "gaps".
 Use the details and wording they agreed to in the conversation. Where they gave no detail, write a sensible draft from what
 you do know and list what is still missing in "gaps" (short phrases, empty list if nothing is missing). Never invent facts
 about the customer, and never invent a number such as the meeting length: say "the time we booked" until they give it. Field guide:
@@ -180,7 +186,7 @@ class AnthropicProvider:
         self.model = config.MODEL
         self.use_fallbacks = config.USE_FALLBACKS
 
-    def _create(self, *, system: str, messages: list[dict], effort: str, max_tokens: int,
+    def _create(self, *, system: str | list[dict], messages: list[dict], effort: str, max_tokens: int,
                 output_schema: dict | None = None):
         kwargs = dict(
             model=self.model,
@@ -303,19 +309,23 @@ class AnthropicProvider:
         return _parse_grade(self._text(resp), len(step["rubric"]))
 
     # ------------------------------------------------------------ meeting-prep coach
-    def _coach_system(self, module: dict, context: dict, max_words: int) -> str:
-        return COACH_SYSTEM.format(module_title=module["title"], max_words=max_words, knowledge=_knowledge_text(module),
-                                   glossary=_glossary_text(module), learner=_learner_text(context))
+    def _coach_system(self, module: dict, context: dict) -> list[dict]:
+        stable = COACH_SYSTEM.format(module_title=module["title"], knowledge=_knowledge_text(module),
+                                     glossary=_glossary_text(module))
+        session = COACH_SESSION.format(learner=_learner_text(context))
+        return [{"type": "text", "text": stable, "cache_control": {"type": "ephemeral"}},
+                {"type": "text", "text": session}]
 
     def coach_reply(self, module: dict, context: dict, turns: list[dict]) -> str:
-        resp = self._create(system=self._coach_system(module, context, 120), messages=_coach_messages(turns),
+        resp = self._create(system=self._coach_system(module, context), messages=_cache_tail(_coach_messages(turns)),
                             effort="low", max_tokens=900)
         return self._text(resp) or "Tell me a bit more about the meeting, and we'll build your opening together."
 
     def coach_plan(self, module: dict, context: dict, turns: list[dict]) -> dict:
         messages = _coach_messages(turns) + [{"role": "user", "content": PLAN_INSTRUCTIONS}]
-        resp = self._create(system=self._coach_system(module, context, 400), messages=_merge(messages),
-                            effort=config.GRADE_EFFORT, max_tokens=2500, output_schema=PLAN_SCHEMA)
+        # Same system prompt and effort as the chat turns, so the whole conversation is read from the prompt cache.
+        resp = self._create(system=self._coach_system(module, context), messages=_merge(messages),
+                            effort="low", max_tokens=2500, output_schema=PLAN_SCHEMA)
         try:
             return json.loads(self._text(resp))
         except json.JSONDecodeError:
@@ -365,6 +375,15 @@ def _merge(messages: list[dict]) -> list[dict]:
     if out and out[0]["role"] == "assistant":
         out.insert(0, {"role": "user", "content": "(I'd like help preparing for a real meeting.)"})
     return out
+
+
+def _cache_tail(messages: list[dict]) -> list[dict]:
+    """Mark the newest turn as a cache point, so the next turn re-reads the whole conversation so far at cache price."""
+    if messages:
+        last = messages[-1]
+        messages[-1] = {"role": last["role"], "content": [
+            {"type": "text", "text": last["content"], "cache_control": {"type": "ephemeral"}}]}
+    return messages
 
 
 def _coach_messages(turns: list[dict]) -> list[dict]:
